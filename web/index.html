@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <title>Sakarya Öğrenci Yaşam Skoru</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/ol@10.2.1/ol.css">
+  <style>
+    html, body { margin: 0; height: 100%; font-family: sans-serif; }
+    #map { position: absolute; inset: 0; }
+    .panel { position: absolute; top: 10px; right: 10px; background: #fff; padding: 10px 14px;
+             border-radius: 8px; box-shadow: 0 1px 4px rgba(0,0,0,.3); font-size: 14px; width: 270px;
+             max-height: calc(100% - 40px); overflow-y: auto; }
+    .panel h3 { margin: 0 0 6px; font-size: 16px; }
+    .panel hr { border: 0; border-top: 1px solid #ddd; margin: 8px 0; }
+    .nokta { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 4px; }
+    .rozet { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; border-radius: 50%; margin-right: 4px; font-size: 10px; vertical-align: middle; }
+    .lj { white-space: nowrap; margin-right: 8px; }
+    #cql { width: 100%; box-sizing: border-box; font-family: monospace; padding: 4px; }
+    .ornek { font-size: 11px; margin: 2px 2px 0 0; padding: 1px 5px; cursor: pointer; }
+    #cqlDurum { font-size: 12px; color: #555; margin-top: 4px; }
+    #bilgi { color: #333; line-height: 1.4; }
+    #popup { background: #fff; padding: 6px 10px; border-radius: 6px; font-size: 13px;
+             box-shadow: 0 1px 4px rgba(0,0,0,.4); white-space: nowrap; }
+  </style>
+</head>
+<body>
+  <div id="map"></div>
+
+  <div class="panel">
+    <h3>Öğrenci Yaşam Skoru · Serdivan–Adapazarı</h3>
+    <b>Altlık</b>
+    <label><input type="radio" name="altlik" value="uydu" checked> Uydu</label>
+    <label><input type="radio" name="altlik" value="osm"> OSM</label><br>
+    <label><input type="checkbox" id="chkIzgara"> Skor ızgarası (WMS)</label><br>
+    <label><input type="checkbox" id="chkMahalle" checked> Mahalleler (WFS)</label><br>
+    &nbsp;&nbsp;&nbsp;<label><input type="checkbox" id="chkMahRenk" checked> ortalama skora göre renklendir</label><br>
+    <label><input type="checkbox" id="chkOlanak" checked> Olanaklar (WFS)</label><br>
+    Renk yoğunluğu <input type="range" id="opak" min="0" max="100" value="45" style="width:110px;vertical-align:middle">
+    <span id="opakDeger">%45</span>
+    <hr>
+    <b>Skor</b><br>
+    <img id="lejant" alt="lejant">
+    <div id="olanakLejant"></div>
+    <hr>
+    <b>CQL filtre</b>
+    <select id="cqlKatman">
+      <option value="izgara_skor">Izgara</option>
+      <option value="olanaklar">Olanaklar</option>
+    </select><br>
+    <input id="cql" placeholder="ör. skor >= 75">
+    <button id="btnUygula">Uygula</button> <button id="btnTemizle">Temizle</button><br>
+    <button class="ornek" data-k="izgara_skor">skor >= 75</button>
+    <button class="ornek" data-k="izgara_skor">d_durak > 500 AND skor > 50</button>
+    <button class="ornek" data-k="olanaklar">tur = 'durak'</button>
+    <button class="ornek" data-k="olanaklar">kaynak = 'elle'</button>
+    <button class="ornek" data-k="olanaklar">kaynak = 'sakus'</button>
+    <div id="cqlDurum">Filtre yok, tüm nesneler gösteriliyor.</div>
+    <hr>
+    <div id="bilgi">Haritada bir yere tıklayın.</div>
+  </div>
+  <div id="popup"></div>
+
+  <script src="https://cdn.jsdelivr.net/npm/ol@10.2.1/dist/ol.js"></script>
+  <script>
+    // GeoServer çalışma alanının adresi: tüm servisler bunun altında
+    const GS = 'http://localhost:8080/geoserver/ogrenci';
+
+    // WFS isteği için ortak adres üretici: katmanı GeoJSON olarak, web haritanın projeksiyonunda ister
+    const wfsUrl = katman => GS + '/ows?service=WFS&version=2.0.0&request=GetFeature' +
+      '&typeNames=ogrenci:' + katman + '&outputFormat=application/json&srsName=EPSG:3857';
+
+    // 1) Altlıklar: uydu görüntüsü (Esri World Imagery) ve OSM; panelden biri seçilir
+    const uydu = new ol.layer.Tile({
+      source: new ol.source.XYZ({
+        url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+        attributions: 'Uydu: © Esri, Maxar, Earthstar Geographics',
+        maxZoom: 18
+      })
+    });
+    const osm = new ol.layer.Tile({ source: new ol.source.OSM(), visible: false });
+
+    // 2) WMS: skor ızgarası. Görüntüyü GeoServer, bizim SLD stilimizle çizer
+    const izgara = new ol.layer.Tile({
+      visible: false,          // başlangıçta mahalle görünümü açık; ızgara panelden açılır
+      opacity: 0.45,           // SLD'deki %60 dolgunun üstüne ek saydamlık; panelden değişir
+      source: new ol.source.TileWMS({
+        url: GS + '/wms',
+        params: { LAYERS: 'ogrenci:izgara_skor', TILED: true },
+        serverType: 'geoserver',
+        crossOrigin: 'anonymous'
+      })
+    });
+
+    // 3) WFS: mahalleler. Veriyi tarayıcı alır ve kendisi çizer.
+    //    Renkli modda ortalama skora göre ızgarayla aynı 4 sınıf (QGIS'teki mahalle haritası gibi)
+    const skorRenk = (v, a) => {
+      const r = v >= 75 ? [26,150,65] : v >= 50 ? [166,217,106] : v >= 25 ? [253,174,97] : [215,25,28];
+      return `rgba(${r.join(',')},${a})`;
+    };
+    let mahalleRenkli = true;
+    let opaklik = 0.45;      // panelden değişen renk yoğunluğu (0 = tamamen saydam, 1 = en koyu)
+    const mahalle = new ol.layer.Vector({
+      declutter: true,
+      source: new ol.source.Vector({ format: new ol.format.GeoJSON(), url: wfsUrl('mahalle_ozet') }),
+      style: f => new ol.style.Style({
+        stroke: new ol.style.Stroke({ color: mahalleRenkli ? '#fff' : '#333', width: 1.5 }),
+        // renksiz modda neredeyse saydam dolgu: poligon yine tıklanabilsin diye
+        fill: new ol.style.Fill({ color: mahalleRenkli ? skorRenk(f.get('ort_skor'), 0.6 * opaklik) : 'rgba(255,255,255,0.01)' }),
+        text: new ol.style.Text({
+          text: (f.get('ad') || '').replace(' Mahallesi', ''),
+          font: 'bold 12px sans-serif',
+          fill: new ol.style.Fill({ color: '#222' }),
+          stroke: new ol.style.Stroke({ color: '#fff', width: 3 })
+        })
+      })
+    });
+
+    // 4) WFS: olanaklar. QGIS'te kullandığım SVG simgeler: türün renginde daire + beyaz simge
+    const RENK = { durak: '#1f4e9c', market: '#7b3294', eczane: '#e7298a',
+                   spor: '#000000', kafe: '#8c510a', park: '#01665e' };
+    const SIMGE = { durak: '🚌', market: '🛒', eczane: '💊', spor: '🏋', kafe: '☕', park: '🌳' };
+    // QGIS SVG'leri rengi "param(fill)" ile tutar; tarayıcı bunu tanımadığı için
+    // dosyayı okuyup param(...) ifadelerini beyaza çeviriyorum, sonra simge olarak kullanıyorum
+    const svgSimge = {};
+    Object.keys(RENK).forEach(tur => {
+      fetch('simge/' + tur + '.svg').then(r => r.ok ? r.text() : Promise.reject())
+        .then(metin => {
+          const temiz = metin
+            .replace(/param\(fill\)\s*#?[0-9a-fA-F]*/g, '#ffffff')
+            .replace(/param\(outline\)\s*#?[0-9a-fA-F]*/g, '#ffffff')
+            .replace(/param\((fill-opacity|outline-opacity)\)\s*[0-9.]*/g, '1')
+            .replace(/param\(outline-width\)\s*[0-9.]*/g, '0');
+          svgSimge[tur] = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(temiz);
+          Object.keys(stilOnbellek).forEach(k => delete stilOnbellek[k]);
+          olanak.changed();
+          lejantYaz();
+        })
+        .catch(() => {});   // dosya yoksa emoji simge kullanılır
+    });
+    // Olanak lejantı: SVG yüklendiyse renkli daire içinde simge, yüklenmediyse emoji
+    function lejantYaz() {
+      document.getElementById('olanakLejant').innerHTML = Object.entries(RENK).map(([t, c]) =>
+        `<span class="lj"><span class="rozet" style="background:${c}">` +
+        (svgSimge[t] ? `<img src="${svgSimge[t]}" width="11" height="11" alt="">` : SIMGE[t]) +
+        `</span>${t}</span>`).join(' ');
+    }
+    const stilOnbellek = {};
+    // Uzaktan küçük renkli nokta, yakınlaşınca (çözünürlük < 20 m/piksel) simgeli büyük nokta
+    function olanakStil(f, cozunurluk) {
+      const tur = f.get('tur'), elle = f.get('kaynak') === 'elle', yakin = cozunurluk < 20;
+      const anahtar = tur + '|' + elle + '|' + yakin;
+      if (!stilOnbellek[anahtar]) {
+        const daire = new ol.style.Style({
+          image: new ol.style.Circle({
+            radius: yakin ? 10 : 5,
+            fill: new ol.style.Fill({ color: RENK[tur] || '#999' }),
+            stroke: new ol.style.Stroke({ color: elle ? '#ffd400' : '#fff', width: 2 })
+          })
+        });
+        let ust = null;
+        if (yakin && svgSimge[tur]) {
+          ust = new ol.style.Style({ image: new ol.style.Icon({ src: svgSimge[tur], width: 13, height: 13 }) });
+        } else if (yakin) {
+          ust = new ol.style.Style({ text: new ol.style.Text({
+            text: SIMGE[tur] || '', font: '11px "Segoe UI Emoji", "Apple Color Emoji", sans-serif', offsetY: 1 }) });
+        }
+        stilOnbellek[anahtar] = ust ? [daire, ust] : daire;
+      }
+      return stilOnbellek[anahtar];
+    }
+    const olanak = new ol.layer.Vector({
+      source: new ol.source.Vector({ format: new ol.format.GeoJSON(), url: wfsUrl('olanaklar') }),
+      style: olanakStil
+    });
+
+    // 5) Açılır pencere ve harita
+    const popupEl = document.getElementById('popup');
+    const popup = new ol.Overlay({ element: popupEl, positioning: 'bottom-center', offset: [0, -12] });
+
+    const map = new ol.Map({
+      target: 'map',
+      layers: [uydu, osm, izgara, mahalle, olanak],
+      overlays: [popup],
+      view: new ol.View({ center: ol.proj.fromLonLat([30.355, 40.75]), zoom: 14, maxZoom: 20 })
+    });
+
+    // Mahalleler yüklenince haritayı bütün mahalleleri gösterecek şekilde ortala
+    mahalle.getSource().once('featuresloadend', () =>
+      map.getView().fit(mahalle.getSource().getExtent(), { padding: [20, 300, 20, 20] }));
+
+    // 6) Lejantlar: skor lejantını GeoServer üretir (GetLegendGraphic), olanak lejantını biz yazarız
+    document.getElementById('lejant').src = GS +
+      '/wms?REQUEST=GetLegendGraphic&VERSION=1.0.0&FORMAT=image/png&LAYER=ogrenci:izgara_skor';
+    lejantYaz();
+
+    // 7) Katman aç/kapa
+    document.getElementById('chkIzgara').onchange  = e => izgara.setVisible(e.target.checked);
+    document.getElementById('chkMahalle').onchange = e => mahalle.setVisible(e.target.checked);
+    document.getElementById('chkOlanak').onchange  = e => olanak.setVisible(e.target.checked);
+    // Renk yoğunluğu: ızgara katmanının opaklığını ve mahalle dolgusunun saydamlığını birlikte değiştirir
+    document.getElementById('opak').oninput = e => {
+      opaklik = e.target.value / 100;
+      document.getElementById('opakDeger').textContent = '%' + e.target.value;
+      izgara.setOpacity(opaklik);
+      mahalle.changed();
+    };
+    document.getElementById('chkMahRenk').onchange = e => { mahalleRenkli = e.target.checked; mahalle.changed(); };
+    document.querySelectorAll('input[name=altlik]').forEach(r => r.onchange = () => {
+      const secili = document.querySelector('input[name=altlik]:checked').value;
+      uydu.setVisible(secili === 'uydu');
+      osm.setVisible(secili === 'osm');
+    });
+
+    // 8) CQL filtre: kullanıcının yazdığı koşulu GeoServer'a gönderir
+    //    Izgara (WMS): CQL_FILTER parametresi değişince GeoServer resmi sadece eşleşen hücrelerle yeniden çizer
+    //    Olanaklar (WFS): istek adresine cql_filter eklenir, tarayıcı sadece eşleşen noktaları yeniden indirir
+    const durum = document.getElementById('cqlDurum');
+
+    async function filtreUygula() {
+      const katman = document.getElementById('cqlKatman').value;
+      const q = document.getElementById('cql').value.trim();
+      if (!q) { filtreTemizle(); return; }
+
+      // Önce filtreyi WFS ile dene: hem geçerli mi diye kontrol eder hem de kaç nesne eşleştiğini sayar
+      const cevap = await (await fetch(wfsUrl(katman) + '&cql_filter=' + encodeURIComponent(q))).text();
+      let veri;
+      try { veri = JSON.parse(cevap); }
+      catch { durum.textContent = 'Geçersiz filtre. Sütun adlarını ve tırnakları kontrol edin.'; return; }
+
+      if (katman === 'izgara_skor') {
+        izgara.getSource().updateParams({ CQL_FILTER: q });
+      } else {
+        olanak.getSource().setUrl(wfsUrl('olanaklar') + '&cql_filter=' + encodeURIComponent(q));
+        olanak.getSource().refresh();
+      }
+      durum.textContent = `${katman}: "${q}" → ${veri.features.length} nesne eşleşti.`;
+    }
+
+    function filtreTemizle() {
+      izgara.getSource().updateParams({ CQL_FILTER: 'INCLUDE' });   // INCLUDE = filtre yok, hepsi
+      olanak.getSource().setUrl(wfsUrl('olanaklar'));
+      olanak.getSource().refresh();
+      document.getElementById('cql').value = '';
+      durum.textContent = 'Filtre yok, tüm nesneler gösteriliyor.';
+    }
+
+    document.getElementById('btnUygula').onclick = filtreUygula;
+    document.getElementById('btnTemizle').onclick = filtreTemizle;
+    document.getElementById('cql').onkeydown = e => { if (e.key === 'Enter') filtreUygula(); };
+    // Örnek düğmeleri: kutuyu doldurur, doğru katmanı seçer ve uygular
+    document.querySelectorAll('.ornek').forEach(b => b.onclick = () => {
+      document.getElementById('cqlKatman').value = b.dataset.k;
+      document.getElementById('cql').value = b.textContent;
+      filtreUygula();
+    });
+
+    // 9) Tıklama: olanak noktası varsa popup; yoksa mahalle adı (WFS) + hücre skoru (WMS GetFeatureInfo)
+    map.on('singleclick', async evt => {
+      const o = map.forEachFeatureAtPixel(evt.pixel, x => x, { layerFilter: l => l === olanak });
+      if (o) {
+        popupEl.textContent = `${o.get('tur')} · ${o.get('ad') || 'adsız'} · kaynak: ${o.get('kaynak')}`;
+        popup.setPosition(evt.coordinate);
+        return;
+      }
+      popup.setPosition(undefined);
+
+      const m = map.forEachFeatureAtPixel(evt.pixel, x => x, { layerFilter: l => l === mahalle });
+      const url = izgara.getSource().getFeatureInfoUrl(
+        evt.coordinate, map.getView().getResolution(), 'EPSG:3857',
+        { INFO_FORMAT: 'application/json' }
+      );
+      const veri = await (await fetch(url)).json();
+      const h = veri.features[0];
+
+      let html = m ? `<b>${m.get('ad')}</b><br>Mahalle ort. skoru: ${m.get('ort_skor')}<br>`
+                   : (h ? '<i>Mahalle sınırı dışı (yerleşik alan)</i><br>' : '');
+      html += h
+        ? `<b>Hücre skoru: ${h.properties.skor}</b><br>` +
+          `Durak ${h.properties.d_durak} m · Market ${h.properties.d_market} m<br>` +
+          `Eczane ${h.properties.d_eczane} m · Spor ${h.properties.d_spor} m<br>` +
+          `Kafe ${h.properties.d_kafe} m · Park ${h.properties.d_park} m`
+        : 'Burada ızgara hücresi yok.';
+      document.getElementById('bilgi').innerHTML = html;
+    });
+  </script>
+</body>
+</html>
