@@ -51,6 +51,7 @@ OpenLayers web sayfası  (tıklama bilgisi, lejant, CQL filtresi)
 sql/    Veri tabloları, ızgara, skor, mahalle özeti ve veri karşılaştırması (01–09)
 veri/   OSM çevre verisini ve mahalle sınırlarını indirip SQL üreten Python betikleri
 web/    OpenLayers web sayfası (index.html) ve olanak simgeleri
+sld/    GeoServer stil dosyaları (ızgaranın skor renkleri)
 ekran/  Ekran görüntüleri
 ```
 
